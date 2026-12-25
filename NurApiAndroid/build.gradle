@@ -21,25 +21,6 @@ android {
         }
     }
 
-    /* Always remove NurApi.jar when doing clean build. Will downloaded in preBuild step */
-    clean.doLast {
-        def f = new File('NurApiAndroid/libs/NurApi.jar')
-        if (f.exists()) {
-            println 'Deleted NurApi.jar'
-            f.delete()
-        }
-    }
-
-    /* Download NurApi.jar if missing */
-    preBuild.doLast {
-        def f = new File('NurApiAndroid/libs/NurApi.jar')
-        if (!f.exists()) {
-            println 'Downloading latest NurApi.jar'
-            new URL('https://github.com/NordicID/nur_sdk/raw/master/java/NurApi.jar').withInputStream{ i -> f.withOutputStream{ it << i }}
-            println 'Done'
-        }
-    }
-
     android.buildFeatures.buildConfig true
     android.libraryVariants.all { variant ->
         variant.outputs.all {
@@ -73,7 +54,8 @@ task sourcesJar(type: Jar) {
 }
 
 dependencies {
-    compileOnly fileTree(include: ['*.jar'], dir: 'libs')
+    // NurApi is provided by the consuming app at runtime; compile against a pinned version
+    compileOnly 'com.nordicid:nurapi:1.13.0'
     androidTestImplementation 'com.android.support.test:runner:1.0.2'
     androidTestImplementation 'com.android.support.test.espresso:espresso-core:3.0.2'
     implementation 'no.nordicsemi.android.support.v18:scanner:1.6.0'

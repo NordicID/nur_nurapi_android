@@ -18,5 +18,12 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // Nordic ID Maven repository (hosted in the nur_sdk GitHub repo)
+        maven {
+            url 'https://raw.githubusercontent.com/NordicID/nur_sdk/master/java/maven'
+            content {
+                includeGroup 'com.nordicid'
+            }
+        }
     }
 }
