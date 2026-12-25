@@ -1,4 +1,4 @@
-## NurApiAndroid v2
+## NurApiAndroid
 Android support library for Nordic ID RFID readers. It adds the Android-specific parts on top of
 [NurApi](https://github.com/NordicID/nur_nurapi_java), the Java API for NUR module based readers:
 
