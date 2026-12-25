@@ -2,7 +2,6 @@ package com.nordicid.nuraccessory;
 
 import com.nordicid.nurapi.NurApiException;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
@@ -65,14 +64,9 @@ public class NurAccessoryConfigTest {
         assertEquals(40000, cfg.hidRFIDTimeout);
     }
 
-    /** The parser currently needs APP_CTX_SIZE bytes even for the old format, so pad the reply. */
-    private static byte[] padded(byte[] reply) {
-        return Arrays.copyOf(reply, APP_CTX_SIZE);
-    }
-
     @Test
     public void deserializesOldFormat() throws Exception {
-        byte[] reply = padded(oldFormatReply(CONFIG_FLAG_EXA31, APP_FL_HID_BARCODE, 7000, 8000, 50));
+        byte[] reply = oldFormatReply(CONFIG_FLAG_EXA31, APP_FL_HID_BARCODE, 7000, 8000, 50);
 
         NurAccessoryConfig cfg = NurAccessoryConfig.deserializeConfigurationReply(reply);
 
@@ -84,12 +78,32 @@ public class NurAccessoryConfigTest {
         assertTrue(cfg.getHidBarCode());
     }
 
-    @Ignore("Bug: the 50-byte length check runs before the format check, so an exact 24-byte old-format reply is rejected")
     @Test
-    public void deserializesExactSizeOldFormatReply() throws Exception {
-        NurAccessoryConfig cfg = NurAccessoryConfig.deserializeConfigurationReply(oldFormatReply(0, 0, 1, 2, 3));
+    public void oldFormatAcceptsPaddedReplyAndRejectsShortOne() throws Exception {
+        byte[] reply = oldFormatReply(0, 0, 1, 2, 3);
 
-        assertEquals(APP_PERM_SIG_OLD1, cfg.signature);
+        assertEquals(3, NurAccessoryConfig.deserializeConfigurationReply(Arrays.copyOf(reply, APP_CTX_SIZE)).hidRFIDMaxTags);
+        assertThrows(NurApiException.class,
+                () -> NurAccessoryConfig.deserializeConfigurationReply(Arrays.copyOf(reply, APP_CTX_SIZE_OLD1 - 1)));
+    }
+
+    @Test
+    public void nameFillingWholeFieldIsKept() throws Exception {
+        String name32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        byte[] reply = newFormatReply(0, 0, name32, 0, 0, 0);
+
+        assertEquals(name32, NurAccessoryConfig.deserializeConfigurationReply(reply).name);
+    }
+
+    @Test
+    public void longNonAsciiNameIsTruncatedOnCharacterBoundary() throws Exception {
+        NurAccessoryConfig cfg = NurAccessoryConfig.allocEmpty();
+        cfg.name = "ääääääääääääääääääää"; // 20 chars, 40 bytes in UTF-8
+
+        byte[] bytes = NurAccessoryConfig.serializeConfiguration(cfg);
+        NurAccessoryConfig back = NurAccessoryConfig.deserializeConfigurationReply(Arrays.copyOfRange(bytes, 1, bytes.length));
+
+        assertEquals("äääääääääääääää", back.name); // 15 chars = 30 bytes, the 16th would need 32
     }
 
     @Test
@@ -152,7 +166,7 @@ public class NurAccessoryConfigTest {
 
     @Test
     public void oldFormatRoundTrips() throws Exception {
-        NurAccessoryConfig cfg = NurAccessoryConfig.deserializeConfigurationReply(padded(oldFormatReply(1, 2, 3, 4, 5)));
+        NurAccessoryConfig cfg = NurAccessoryConfig.deserializeConfigurationReply(oldFormatReply(1, 2, 3, 4, 5));
 
         byte[] bytes = NurAccessoryConfig.serializeConfiguration(cfg);
 
@@ -179,7 +193,6 @@ public class NurAccessoryConfigTest {
         assertThrows(NurApiException.class, () -> NurAccessoryConfig.serializeConfiguration(cfg));
     }
 
-    @Ignore("Bug: serializeConfiguration() copies name.length() characters' worth of bytes, cutting multi-byte UTF-8 names")
     @Test
     public void nonAsciiNameRoundTrips() throws Exception {
         NurAccessoryConfig cfg = NurAccessoryConfig.allocEmpty();

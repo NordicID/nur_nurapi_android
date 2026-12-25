@@ -20,6 +20,7 @@ package com.nordicid.nurapi;
 import android.content.Context;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -172,13 +173,19 @@ public class NurDeviceSpec {
         if (!(other instanceof NurDeviceSpec))
             return false;
 
-        return ((NurDeviceSpec) other).getSpec().equalsIgnoreCase(this.getSpec());
+        return ((NurDeviceSpec) other).normalizedSpec().equals(this.normalizedSpec());
     }
 
     @Override
     public int hashCode()
     {
-        return getSpec().hashCode();
+        return normalizedSpec().hashCode();
+    }
+
+    /** Specs compare case-insensitively; equals() and hashCode() both use this form. */
+    private String normalizedSpec()
+    {
+        return getSpec().toLowerCase(Locale.ROOT);
     }
 
     public static NurApiAutoConnectTransport createAutoConnectTransport(Context ctx, NurApi api, NurDeviceSpec spec) throws NurApiException

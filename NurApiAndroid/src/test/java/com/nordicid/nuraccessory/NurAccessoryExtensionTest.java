@@ -5,7 +5,6 @@ import com.nordicid.nurapi.NurApiErrors;
 import com.nordicid.nurapi.NurApiException;
 
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.nio.charset.Charset;
@@ -65,7 +64,6 @@ public class NurAccessoryExtensionTest {
         assertArrayEquals(new String[] { "a", "b" }, NurAccessoryExtension.splitByChar("a|b", '|'));
     }
 
-    @Ignore("Bug: separator is escaped as \"\\\\c\", so letters become regex classes ('d' splits on digits)")
     @Test
     public void splitByCharWithLetterSeparator() {
         assertArrayEquals(new String[] { "1", "2" }, NurAccessoryExtension.splitByChar("1d2", 'd'));
@@ -172,7 +170,6 @@ public class NurAccessoryExtensionTest {
         assertEquals("", result.strBarcode);
     }
 
-    @Ignore("Bug: an event with zero-length data throws ArrayIndexOutOfBoundsException (data[0] is read unchecked)")
     @Test
     public void zeroLengthEventDataDoesNotThrow() {
         AccessoryBarcodeResult result = new AccessoryBarcodeResult();
@@ -249,11 +246,39 @@ public class NurAccessoryExtensionTest {
         assertThrows(NurApiException.class, () -> ext.imagerCmd("@MENU_OPTO@ZZ@BCD@ZZ@OTHER", 99));
     }
 
-    @Ignore("Bug: a label whose last @-field is under 5 characters, or a string under 10 bytes starting with '@', throws ArrayIndexOutOfBoundsException")
     @Test
-    public void imagerCmdWithShortTrailingFieldDoesNotCrash() throws Exception {
+    public void imagerCmdWithShortTrailingField() throws Exception {
         ext.imagerCmd("@MENU_OPTO@ZZ@BCD@ZZ", NurAccessoryExtension.IMAGER_TYPE_OPTICON);
-        ext.imagerCmd("@MENU", NurAccessoryExtension.IMAGER_TYPE_OPTICON);
+        assertArrayEquals(new byte[] {
+                NurAccessoryExtension.ACC_EXT_IMAGER, NurAccessoryExtension.ACC_EXT_IMAGER_CMD,
+                6, 0x1B, '[', 'B', 'C', 'D', 0x0D }, api.lastPayload);
+
+        ext.imagerCmd("@MENU_OPTO@ZZ@BCD@ZZ@", NurAccessoryExtension.IMAGER_TYPE_OPTICON);
+        assertEquals(9, api.lastPayload.length);
+    }
+
+    @Test
+    public void imagerCmdWithShortOrEmptyStringReturnsNull() throws Exception {
+        assertNull(ext.imagerCmd("@MENU", NurAccessoryExtension.IMAGER_TYPE_OPTICON));
+        assertNull(ext.imagerCmd("", NurAccessoryExtension.IMAGER_TYPE_OPTICON));
+        assertEquals(-1, api.lastCommand);
+    }
+
+    @Test
+    public void nullApiIsAllowedUntilACommandIsSent() {
+        NurAccessoryExtension detached = new NurAccessoryExtension(null);
+        detached.unregisterBarcodeResultListener();
+
+        assertThrows(NurApiException.class, () -> detached.getFwVersion());
+        assertThrows(NurApiException.class, () -> detached.cancelBarcodeAsync());
+    }
+
+    @Test
+    public void shortRepliesThrowInsteadOfCrashing() {
+        api.reply = new byte[0];
+
+        assertThrows(NurApiException.class, () -> ext.isWirelessChargingOn());
+        assertThrows(NurApiException.class, () -> ext.getBattVoltage());
     }
 
     @Test

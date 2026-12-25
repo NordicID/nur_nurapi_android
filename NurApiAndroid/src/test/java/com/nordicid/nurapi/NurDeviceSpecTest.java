@@ -1,6 +1,5 @@
 package com.nordicid.nurapi;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -140,7 +139,6 @@ public class NurDeviceSpecTest {
         assertNotEquals(a, "type=BLE;addr=AA");
     }
 
-    @Ignore("Bug: equals() ignores case but hashCode() does not, breaking HashMap/HashSet lookups")
     @Test
     public void specsEqualIgnoringCaseHaveSameHashCode() {
         NurDeviceSpec lower = new NurDeviceSpec("type=BLE;addr=aa:bb");
