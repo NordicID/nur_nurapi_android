@@ -2,17 +2,22 @@ package com.nordicid.nurapi;
 
 import no.nordicsemi.android.support.v18.scanner.BluetoothLeScannerCompat;
 import no.nordicsemi.android.support.v18.scanner.ScanCallback;
+import no.nordicsemi.android.support.v18.scanner.ScanRecord;
 import no.nordicsemi.android.support.v18.scanner.ScanResult;
 import no.nordicsemi.android.support.v18.scanner.ScanSettings;
 
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
@@ -54,20 +59,33 @@ public class BleScanner {
 
     private BleScanner(Context context) {
         mOwner = context;
-        mHandler = new Handler();
+        mHandler = new Handler(Looper.getMainLooper());
         Log.i(TAG, "BleScanner() mOwner " + mOwner);
     }
 
     static BleScanner gInstance = null;
-    static public void init(Context context) {
+
+    /**
+     * Initialize the scanner. The library calls this itself when needed, so apps no longer have to.
+     * The application context is kept, so passing an Activity does not leak it.
+     */
+    static synchronized public void init(Context context) {
         if (context == null) {
             Log.e(TAG, "init() Context is NULL");
+        } else if (context.getApplicationContext() != null) {
+            context = context.getApplicationContext();
         }
 
         if (gInstance == null)
             gInstance = new BleScanner(context);
-        else
+        else if (context != null)
             gInstance.mOwner = context;
+    }
+
+    /** Initialize from the given context only if nobody has done it yet. */
+    static synchronized void ensureInit(Context context) {
+        if (gInstance == null)
+            init(context);
     }
 
     static public BleScanner getInstance() {
@@ -109,30 +127,98 @@ public class BleScanner {
         return (locationMode != Settings.Secure.LOCATION_MODE_OFF);
     }
 
+    private static final int SCAN_PERIOD_MS = 20000;
+    private static final int SCAN_RETRY_MS = 2000;
+
+    private final Runnable mScanTimeout = this::onScanFinished;
+    private final Runnable mRestartScan = this::onScanStarted;
+
+    private void scheduleRestart(int delayMs) {
+        mHandler.removeCallbacks(mRestartScan);
+        if (listenerCount() > 0)
+            mHandler.postDelayed(mRestartScan, delayMs);
+    }
+
     private void onScanStarted() {
         Log.i(TAG,"onScanStarted() mScanning " + mScanning);
 
         if (mScanning)
             return;
 
-        // If requesting only BT devices, check for BT on
-        if (!mBluetoothAdapter.isEnabled())
+        // Scanning resumes from mBtStateReceiver when Bluetooth turns back on.
+        if (mBluetoothAdapter == null || !mBluetoothAdapter.isEnabled())
         {
             Log.w(TAG, "BT not ON");
             return;
         }
 
-        mScanning = true;
-
-        // Stops scanning after a pre-defined scan period.
-        int mScanPeriod = 20000;
-        mHandler.postDelayed(this::onScanFinished, mScanPeriod);
+        if (mScanner == null)
+            mScanner = BluetoothLeScannerCompat.getScanner();
 
         ScanSettings settings = new ScanSettings.Builder()
                     .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
                     .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                     .setReportDelay(0).build();
-        mScanner.startScan(null, settings, mScanCallback);
+
+        // A new callback for every scan: if stopping an earlier scan failed (e.g. Bluetooth was
+        // turned off), the scanner library still holds the old callback and would reject it.
+        SessionScanCallback callback = new SessionScanCallback();
+        try {
+            mScanner.startScan(null, settings, callback);
+        } catch (Exception e) {
+            Log.e(TAG, "startScan failed: " + e);
+            scheduleRestart(SCAN_RETRY_MS);
+            return;
+        }
+
+        mScanCallback = callback;
+        mScanning = true;
+
+        // Stops scanning after a pre-defined scan period.
+        mHandler.removeCallbacks(mScanTimeout);
+        mHandler.postDelayed(mScanTimeout, SCAN_PERIOD_MS);
+    }
+
+    private void stopCurrentScan() {
+        SessionScanCallback callback = mScanCallback;
+        mScanCallback = null;
+        mScanning = false;
+        if (callback != null && mScanner != null) {
+            try {
+                mScanner.stopScan(callback);
+            } catch (Exception e) {
+                Log.e(TAG, "stopScan failed: " + e.getMessage());
+            }
+        }
+    }
+
+    private boolean mBtStateReceiverRegistered = false;
+
+    /** Restart scanning when Bluetooth comes back on, so readers waiting to reconnect are found again. */
+    private final BroadcastReceiver mBtStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+            Log.i(TAG, "Bluetooth state " + state + "; listeners " + listenerCount());
+            if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
+                mHandler.removeCallbacks(mScanTimeout);
+                mHandler.removeCallbacks(mRestartScan);
+                stopCurrentScan();
+            } else if (state == BluetoothAdapter.STATE_ON) {
+                scheduleRestart(1000);
+            }
+        }
+    };
+
+    private void registerBtStateReceiver() {
+        if (mBtStateReceiverRegistered || mOwner == null)
+            return;
+        IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            mOwner.registerReceiver(mBtStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else
+            mOwner.registerReceiver(mBtStateReceiver, filter);
+        mBtStateReceiverRegistered = true;
     }
 
     static public Set<BluetoothDevice> getPairedDevices() throws SecurityException {
@@ -155,7 +241,8 @@ public class BleScanner {
     private void onDeviceFound(final ScanResult result) {
 
         BluetoothDevice device = result.getDevice();
-        String name = result.getScanRecord().getDeviceName();
+        ScanRecord record = result.getScanRecord();
+        String name = (record != null) ? record.getDeviceName() : null;
         int rssi = result.getRssi();
 
         // Log.i(TAG, "onDeviceFound() " + device.getAddress() + "; name " + name + "; rssi " + rssi);
@@ -185,19 +272,11 @@ public class BleScanner {
     private void onScanFinished() {
         Log.i(TAG, "onScanFinished() mScanning " + mScanning + "; mListeners " + mListeners.size());
 
-        if (mScanning) {
-            mScanning = false;
-            try {
-                mScanner.stopScan(mScanCallback);
-            }
-            catch (Exception e) {
-                Log.e(TAG,"onScanFinished:" + e.getMessage());
-            }
-        }
+        stopCurrentScan();
 
         if (listenerCount() > 0) {
             Log.i(TAG, "onScanFinished() restart scan");
-            mHandler.postDelayed(this::onScanStarted, 500);
+            scheduleRestart(500);
         }
     }
 
@@ -238,6 +317,8 @@ public class BleScanner {
             return;
         }
 
+        registerBtStateReceiver();
+
         // If requesting only BT devices, check for BT on
         if (!mBluetoothAdapter.isEnabled())
         {
@@ -263,10 +344,17 @@ public class BleScanner {
         onScanStarted();
     }
 
-    private final ScanCallback mScanCallback = new ScanCallback() {
+    /** Callback of the scan in progress; results from any older callback are ignored. */
+    private SessionScanCallback mScanCallback = null;
+
+    private class SessionScanCallback extends ScanCallback {
+        private boolean isCurrent() {
+            return mScanning && this == mScanCallback;
+        }
+
         @Override
         public void onScanResult(final int callbackType, final ScanResult result) {
-            if (!mScanning) {
+            if (!isCurrent()) {
                 Log.d(TAG, "onScanResult() Got event while NOT scanning");
                 return;
             }
@@ -276,7 +364,7 @@ public class BleScanner {
         @Override
         public void onBatchScanResults(final List<ScanResult> results) {
             Log.i(TAG, "onBatchScanResults() Found " + results.size() + " BLE devices");
-            if (!mScanning) {
+            if (!isCurrent()) {
                 Log.d(TAG, "onBatchScanResults() Got event while NOT scanning");
                 return;
             }
@@ -284,7 +372,7 @@ public class BleScanner {
             for (final ScanResult result : results)
             {
                 onDeviceFound(result);
-                if (!mScanning) {
+                if (!isCurrent()) {
                     break;
                 }
             }
@@ -293,7 +381,14 @@ public class BleScanner {
         @Override
         public void onScanFailed(final int errorCode) {
             Log.e(TAG, "onScanFailed " + errorCode);
+            if (this == mScanCallback) {
+                // The scan never really started; try again shortly.
+                mHandler.removeCallbacks(mScanTimeout);
+                mScanCallback = null;
+                mScanning = false;
+                scheduleRestart(SCAN_RETRY_MS);
+            }
         }
-    };
+    }
 
 }

@@ -26,6 +26,7 @@ import android.hardware.usb.UsbManager;
 //import android.util.Log;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
@@ -104,8 +105,15 @@ public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
         this.mApi = na;
         this.mUsbManager = (UsbManager) mContext.getSystemService(Context.USB_SERVICE);
 
-        mPermissionIntent = PendingIntent.getBroadcast(mContext, 0, new Intent(ACTION_USB_PERMISSION), PendingIntent.FLAG_IMMUTABLE);
+        // The system adds EXTRA_PERMISSION_GRANTED to this intent, so it must be mutable;
+        // a mutable PendingIntent must use an explicit intent on Android 14 and newer.
+        Intent permissionIntent = new Intent(ACTION_USB_PERMISSION).setPackage(mContext.getPackageName());
+        int flags = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ? PendingIntent.FLAG_MUTABLE : 0;
+        mPermissionIntent = PendingIntent.getBroadcast(mContext, 0, permissionIntent, flags);
     }
+
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mConnectRunnable = this::connect;
 
     private final BroadcastReceiver mUsbReceiver = new BroadcastReceiver() {
         @Override
@@ -161,6 +169,8 @@ public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
     }
 
     private void connect() {
+        if (!mEnabled)
+            return;
         if (mUsbDevice != null && mUsbManager.hasPermission(mUsbDevice)) {
             try {
                 mApi.setTransport(null);
@@ -183,9 +193,14 @@ public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
     }
 
     private void disconnect() {
+        mHandler.removeCallbacks(mConnectRunnable);
+        mUsbDevice = null;
+        mRequestingPermission = false;
+        // Listen for the reader to come back even if it was not connected yet (e.g. permission pending).
+        if (mEnabled)
+            registerReceiver(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         if (mApi.isConnected()) {
             try {
-                registerReceiver(UsbManager.ACTION_USB_DEVICE_ATTACHED);
                 mApi.disconnect();
             } catch (Exception e) {
                 e.printStackTrace();
@@ -204,7 +219,7 @@ public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
 
     @Override
     public void onDestroy() {
-
+        dispose();
     }
 
     @Override
@@ -215,10 +230,19 @@ public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
         Log.d(TAG, "setAddress " + addr);
 
         mEnabled = !addr.isEmpty();
+        mHandler.removeCallbacks(mConnectRunnable);
+
+        if (!mEnabled) {
+            // Empty address means "disabled": drop the connection and stop listening for the reader.
+            onStop();
+            mUsbDevice = null;
+            return;
+        }
 
         this.mUsbDevice = null;
         for (UsbDevice device : mUsbManager.getDeviceList().values()) {
-            if (device.getVendorId() == 1254 || device.getVendorId() == 3589) {
+            // Same check as the attach/detach events use.
+            if (checkIsNurDevice(device)) {
                 this.mUsbDevice = device;
                 break;
             }
@@ -231,7 +255,7 @@ public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
         }
 
         if (mUsbDevice != null) {
-            new Handler().postDelayed(this::connect, 200);
+            mHandler.postDelayed(mConnectRunnable, 200);
         }
     }
 
@@ -241,6 +265,7 @@ public class NurApiUsbAutoConnect implements NurApiAutoConnectTransport {
 
     @Override
     public void onStop() {
+        mHandler.removeCallbacks(mConnectRunnable);
         if (mApi.isConnected()) {
             try {
                 mApi.disconnect();

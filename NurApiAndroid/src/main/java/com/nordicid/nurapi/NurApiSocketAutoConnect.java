@@ -37,7 +37,7 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 	public static final int STATE_DISCONNECTED = 0;
 	public static final int STATE_CONNECTING = 1;
 	public static final int STATE_CONNECTED = 2;
-	int mState = STATE_DISCONNECTED;
+	volatile int mState = STATE_DISCONNECTED;
 
 	public NurApiSocketAutoConnect(@SuppressWarnings("unused") Context c, NurApi na)
 	{
@@ -60,9 +60,10 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 
 		// Disconnect transport
 		try {
-			Log.d(TAG, "disconnect " + mTr);
-			if (mTr != null) {
-				mTr.disconnect();
+			NurApiSocketTransport tr = mTr;
+			Log.d(TAG, "disconnect " + tr);
+			if (tr != null) {
+				tr.disconnect();
 				mTr = null;
 			}
 		} catch (Exception ignored) { }
@@ -101,12 +102,16 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 	@Override
 	public void setAddress(String addr)
 	{
+		if (addr == null)
+			addr = "";
+
 		if (Objects.equals(addr, mAddress)) {
 			Log.d(TAG, "setAddress address is same! " + addr);
 			Log.d(TAG, "setAddress host=" + mHost);
 			Log.d(TAG, "setAddress port=" + mPort);
 
-			if (!mAutoConnRunning) {
+			// Only reconnect to a real address: not before one is set, and not after "Disabled".
+			if (!mAutoConnRunning && hasConnectableAddress()) {
 				startAutoConnectThread();
 			}
 			return;
@@ -164,6 +169,12 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 		startAutoConnectThread();
 	}
 
+	/** mAddress is only set to a parsed, valid address, or to "" (never set) or "Disabled". */
+	private boolean hasConnectableAddress()
+	{
+		return !mAddress.isEmpty() && !mAddress.equalsIgnoreCase("disabled");
+	}
+
 	void startAutoConnectThread()
 	{
 		mState = STATE_CONNECTING;
@@ -172,7 +183,7 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 		mAutoConnThread.start();
 	}
 
-	NurApiSocketTransport mTr = null;
+	volatile NurApiSocketTransport mTr = null;
 
 	Runnable mAutoConnRunnable = new Runnable() {
 		@Override
@@ -180,11 +191,13 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 		{
 			Log.d(TAG, "Auto connect thread started");
 
-			mTr = new NurApiSocketTransport(mHost, mPort);
+			// Use a local reference: disconnect() may set mTr to null while this thread runs.
+			final NurApiSocketTransport tr = new NurApiSocketTransport(mHost, mPort);
+			mTr = tr;
 			try {
 				while (mAutoConnRunning)
 				{
-					if (mTr.isConnected()) {
+					if (tr.isConnected()) {
 						Thread.sleep(1000);
 						continue;
 					}
@@ -192,7 +205,7 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 					Log.d(TAG, "Trying to connect");
 					try {
 						mState = STATE_CONNECTING;
-						mApi.setTransport(mTr);
+						mApi.setTransport(tr);
 						mApi.connect();
 						mState = STATE_CONNECTED;
 					} catch (Exception ex) {
@@ -206,12 +219,16 @@ public class NurApiSocketAutoConnect implements NurApiAutoConnectTransport
 				e.printStackTrace();
 			}
 
+			// A connect that finished after disconnect() was called must not stay open.
+			if (!mAutoConnRunning)
+				tr.disconnect();
+
 			mState = STATE_DISCONNECTED;
 			Log.d(TAG, "Auto connect thread exit");
 		}
 	};
 
-	boolean mAutoConnRunning = false;
+	volatile boolean mAutoConnRunning = false;
 	Thread mAutoConnThread = null;
 
 	@Override

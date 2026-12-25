@@ -19,10 +19,12 @@ package com.nordicid.nuraccessory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.regex.Pattern;
 
 import com.nordicid.nurapi.NurApi;
 import com.nordicid.nurapi.NurApiErrors;
 import com.nordicid.nurapi.NurApiException;
+import com.nordicid.nurapi.NurApiTransport;
 import com.nordicid.nurapi.NurApiUnknownEventListener;
 import com.nordicid.nurapi.NurEventUnknown;
 import com.nordicid.nurapi.NurPacket;
@@ -133,9 +135,7 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 	 * @see #setNurApi(NurApi)
 	 */
 	public NurAccessoryExtension(NurApi api) {
-		mApi = api;
-		// This instance is about to receive some "unknown" events from the API.
-		mApi.addUnknownEventListener(this);
+		setNurApi(api);
 	}
 
 	/**
@@ -145,9 +145,12 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 	 */	
 	public void setNurApi(NurApi api)
 	{
+		if (mApi != null && mApi != api)
+			mApi.removeUnknownEventListener(this);
 		mApi = api;
 		// This instance is about to receive some "unknown" events from the API.
-		mApi.addUnknownEventListener(this);
+		if (mApi != null)
+			mApi.addUnknownEventListener(this);
 	}
 
 	/**
@@ -240,7 +243,8 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 	 */
 	public void unregisterBarcodeResultListener()
 	{
-		mApi.removeUnknownEventListener(this);
+		if (mApi != null)
+			mApi.removeUnknownEventListener(this);
 	}
 
 	/**
@@ -316,7 +320,9 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 	{
 		byte []payload = new byte[1];
 		payload[0] = (byte)NurAccessoryBattery.ACC_EXT_GET_BATT;
-		byte []resp = mApi.customCmd(NUR_CMD_ACC_EXT, payload);
+		byte []resp = doCustomCommand(payload);
+		if (resp == null || resp.length < 2)
+			throw new NurApiException("Accessory, battery voltage: invalid reply", NurApiErrors.INVALID_PACKET);
 		return NurPacket.BytesToWord(resp, 0);
 	}
 	
@@ -447,6 +453,8 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 			byte [] m = ConvertMenuToSerial(cmd);
 
 			if(m == null) return null;
+			if (m.length + 2 > 255)
+				throw new NurApiException("Accessory, imagerCmd: command too long", NurApiErrors.INVALID_PARAMETER);
 
 			len = m.length + 5;
 			byte[] payload = new byte[len];
@@ -473,7 +481,7 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 	private int GetCmdLength(byte[] arr, int pos)
 	{
 		int cnt = 0;
-		for (int x = 0; x < 5; x++)
+		for (int x = 0; x < 5 && pos + x < arr.length; x++)
 		{
 			if (arr[pos + x] != '@') cnt++;
 			else return cnt;
@@ -494,7 +502,7 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 
 		//Search key
 		//if(b[0]=='@' && b[1]=='M' && b[2] == 'E' && b[3] == 'N' && b[4] == 'U' && b[5] == '_' && b[6] == 'O' && b[7] == 'P' && b[8] == 'T' && b[9] == 'O' && b[10] == '@' && b[11] == 'Z' && b[12] == 'Z' && b[13] == '@')
-		if (b[0] == '@' && b[1] == 'M' && b[2] == 'E' && b[3] == 'N' && b[4] == 'U' && b[5] == '_' && b[6] == 'O' && b[7] == 'P' && b[8] == 'T' && b[9] == 'O')
+		if (txt.startsWith("@MENU_OPTO"))
 		{
 			//Start position is 10
 			//Need to know is it 3 or 2 letter length. If more, it's end
@@ -572,7 +580,9 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 	public boolean isWirelessChargingOn() throws Exception
 	{
 		byte []reply;
-		reply = mApi.customCmd(NUR_CMD_ACC_EXT, new byte [] { (byte)ACC_EXT_WIRELESS_CHARGE });
+		reply = doCustomCommand(new byte [] { (byte)ACC_EXT_WIRELESS_CHARGE });
+		if (reply == null || reply.length < 1)
+			throw new NurApiException("Accessory, wireless charging: invalid reply", NurApiErrors.INVALID_PACKET);
 
 		return reply[0] != 0;
 	}
@@ -694,7 +704,7 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
         String []arr;
         String tmp;
 
-        expression = String.format("\\%c", separator);
+        expression = Pattern.quote(String.valueOf(separator));
         arr = stringToSplit.split(expression);
 
         for (String s : arr)
@@ -772,7 +782,10 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 	{
 		byte []payload = new byte[1];
 		payload[0] = (byte)0xFF;
-		mApi.getTransport().writeData(payload, 1);
+		NurApiTransport transport = (mApi != null) ? mApi.getTransport() : null;
+		if (transport == null)
+			throw new NurApiException("Accessory, cancel barcode: not connected", NurApiErrors.TRANSPORT);
+		transport.writeData(payload, 1);
 
 		// mBarcodeCanceled = true;
 	}
@@ -860,7 +873,7 @@ public class NurAccessoryExtension implements NurApiUnknownEventListener {
 		// All others cause an event so that errors such as timeout can be detected.
 		result.status = status;
 
-		if (status == NurApiErrors.NUR_SUCCESS && data != null && data[0] == EVENT_BARCODE_ID) {
+		if (status == NurApiErrors.NUR_SUCCESS && data != null && data.length > 0 && data[0] == EVENT_BARCODE_ID) {
 			try {
 				result.strBarcode = new String(data, 1, data.length - 1, mBarcodeCharSet);
 			} catch (Exception e) {

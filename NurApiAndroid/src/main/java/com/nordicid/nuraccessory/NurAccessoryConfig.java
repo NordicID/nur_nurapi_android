@@ -18,6 +18,8 @@
 
 package com.nordicid.nuraccessory;
 
+import java.nio.charset.StandardCharsets;
+
 import com.nordicid.nurapi.NurApiErrors;
 import com.nordicid.nurapi.NurApiException;
 import com.nordicid.nurapi.NurPacket;
@@ -169,12 +171,14 @@ public class NurAccessoryConfig
 		// The reply starts with signature.
 		checkSignatureThrow(reply);
 
-		if (reply.length < APP_CTX_SIZE)
-			throw new NurApiException("Accessory config, invalid reply length", NurApiErrors.INVALID_PACKET);
-		
 		NurAccessoryConfig cfg = new NurAccessoryConfig();
-		// -1 = no "sub-command" byte present in reply. 
+		// -1 = no "sub-command" byte present in reply.
 		cfg.signature = NurPacket.BytesToDword(reply, sourceOffset);
+
+		int requiredLength = (cfg.signature == APP_PERM_SIG_OLD1) ? APP_CTX_SIZE_OLD1 : APP_CTX_SIZE;
+		if (reply.length < requiredLength)
+			throw new NurApiException("Accessory config, invalid reply length", NurApiErrors.INVALID_PACKET);
+
 		sourceOffset += 4;		
 		cfg.configValue = NurPacket.BytesToDword(reply, sourceOffset);
 		sourceOffset += 4;
@@ -182,17 +186,12 @@ public class NurAccessoryConfig
 		sourceOffset += 4;
 
 		if (cfg.signature != APP_PERM_SIG_OLD1) {
-			// cfg.name = new String(reply, sourceOffset, MAX_NAME_LENGTH, StandardCharsets.UTF_8);
-			cfg.name = "";
-			for (int n=0; n<32; n++)
-			{
-				if (reply[sourceOffset+n] == 0)
-				{
-					cfg.name = new String(reply, sourceOffset, n);
-					break;
-				}
-			}
-			sourceOffset += SZ_NAME_FIELD;		
+			// The name is null-terminated unless it fills the whole field.
+			int nameLength = 0;
+			while (nameLength < SZ_NAME_FIELD && reply[sourceOffset + nameLength] != 0)
+				nameLength++;
+			cfg.name = new String(reply, sourceOffset, nameLength, StandardCharsets.UTF_8);
+			sourceOffset += SZ_NAME_FIELD;
 			cfg.hidBarcodeTimeout = NurPacket.BytesToWord(reply, sourceOffset);
 			sourceOffset += 2;
 			cfg.hidRFIDTimeout = NurPacket.BytesToWord(reply, sourceOffset);
@@ -244,9 +243,12 @@ public class NurAccessoryConfig
 
 		if (cfg.signature != APP_PERM_SIG_OLD1) {
 			nameBytes = new byte[MAX_NAME_LENGTH+1];
-			for (int n=0; n<MAX_NAME_LENGTH+1; n++) nameBytes[n] = 0;
-			int copyLength = Math.min(cfg.name.length(), MAX_NAME_LENGTH);
-			System.arraycopy(cfg.name.getBytes(), 0, nameBytes, 0, copyLength);
+			byte[] utf8Name = cfg.name.getBytes(StandardCharsets.UTF_8);
+			int copyLength = Math.min(utf8Name.length, MAX_NAME_LENGTH);
+			// Do not cut a multi-byte UTF-8 character in half: back off over continuation bytes.
+			while (copyLength < utf8Name.length && copyLength > 0 && (utf8Name[copyLength] & 0xC0) == 0x80)
+				copyLength--;
+			System.arraycopy(utf8Name, 0, nameBytes, 0, copyLength);
 			offset += NurPacket.PacketBytes(serializedCfg, offset, nameBytes);
 			offset += NurPacket.PacketWord(serializedCfg, offset, cfg.hidBarcodeTimeout);
 			offset += NurPacket.PacketWord(serializedCfg, offset, cfg.hidRFIDTimeout);
