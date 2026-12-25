@@ -21,6 +21,13 @@ android {
         }
     }
 
+    testOptions {
+        // android.util.Log etc. return defaults instead of throwing in JVM unit tests
+        unitTests.returnDefaultValues = true
+        // Android's default charset is UTF-8; match it so String/byte conversions behave the same
+        unitTests.all { jvmArgs '-Dfile.encoding=UTF-8' }
+    }
+
     android.buildFeatures.buildConfig true
     android.libraryVariants.all { variant ->
         variant.outputs.all {
@@ -55,7 +62,10 @@ task sourcesJar(type: Jar) {
 
 dependencies {
     // NurApi is provided by the consuming app at runtime; compile against a pinned version
-    compileOnly 'com.nordicid:nurapi:1.13.0'
+    def nurApi = 'com.nordicid:nurapi:1.13.0'
+    compileOnly nurApi
+    testImplementation nurApi
+    testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'com.android.support.test:runner:1.0.2'
     androidTestImplementation 'com.android.support.test.espresso:espresso-core:3.0.2'
     implementation 'no.nordicsemi.android.support.v18:scanner:1.6.0'
