@@ -147,4 +147,21 @@ public class NurDeviceSpecTest {
         assertEquals(lower, upper);
         assertEquals(lower.hashCode(), upper.hashCode());
     }
+
+    @Test
+    public void cleanValueKeepsHostileNameFromOverridingParts() {
+        String hostileName = "EXA51;type=TCP;addr=10.0.0.66:4333";
+
+        NurDeviceSpec spec = new NurDeviceSpec("type=BLE;addr=AA:BB;name=" + NurDeviceSpec.cleanValue(hostileName));
+
+        assertEquals("BLE", spec.getType());
+        assertEquals("AA:BB", spec.getAddress());
+        assertEquals("EXA51_type=TCP_addr=10.0.0.66:4333", spec.getName());
+    }
+
+    @Test
+    public void cleanValueLeavesNormalValuesAndNull() {
+        assertEquals("EXA51 (A=1)", NurDeviceSpec.cleanValue("EXA51 (A=1)"));
+        assertEquals(null, NurDeviceSpec.cleanValue(null));
+    }
 }

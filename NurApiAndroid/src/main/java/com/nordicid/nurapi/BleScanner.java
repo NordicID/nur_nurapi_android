@@ -2,6 +2,7 @@ package com.nordicid.nurapi;
 
 import no.nordicsemi.android.support.v18.scanner.BluetoothLeScannerCompat;
 import no.nordicsemi.android.support.v18.scanner.ScanCallback;
+import no.nordicsemi.android.support.v18.scanner.ScanRecord;
 import no.nordicsemi.android.support.v18.scanner.ScanResult;
 import no.nordicsemi.android.support.v18.scanner.ScanSettings;
 
@@ -13,6 +14,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
@@ -54,20 +56,33 @@ public class BleScanner {
 
     private BleScanner(Context context) {
         mOwner = context;
-        mHandler = new Handler();
+        mHandler = new Handler(Looper.getMainLooper());
         Log.i(TAG, "BleScanner() mOwner " + mOwner);
     }
 
     static BleScanner gInstance = null;
-    static public void init(Context context) {
+
+    /**
+     * Initialize the scanner. The library calls this itself when needed, so apps no longer have to.
+     * The application context is kept, so passing an Activity does not leak it.
+     */
+    static synchronized public void init(Context context) {
         if (context == null) {
             Log.e(TAG, "init() Context is NULL");
+        } else if (context.getApplicationContext() != null) {
+            context = context.getApplicationContext();
         }
 
         if (gInstance == null)
             gInstance = new BleScanner(context);
-        else
+        else if (context != null)
             gInstance.mOwner = context;
+    }
+
+    /** Initialize from the given context only if nobody has done it yet. */
+    static synchronized void ensureInit(Context context) {
+        if (gInstance == null)
+            init(context);
     }
 
     static public BleScanner getInstance() {
@@ -155,7 +170,8 @@ public class BleScanner {
     private void onDeviceFound(final ScanResult result) {
 
         BluetoothDevice device = result.getDevice();
-        String name = result.getScanRecord().getDeviceName();
+        ScanRecord record = result.getScanRecord();
+        String name = (record != null) ? record.getDeviceName() : null;
         int rssi = result.getRssi();
 
         // Log.i(TAG, "onDeviceFound() " + device.getAddress() + "; name " + name + "; rssi " + rssi);

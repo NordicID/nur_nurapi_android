@@ -19,6 +19,7 @@ import android.content.Intent;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
 import no.nordicsemi.android.support.v18.scanner.ScanResult;
@@ -51,13 +52,21 @@ public class UartService extends Service implements BleScanner.BleScannerListene
     public static final UUID TX_CHAR_UUID = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
 
     final RingBuffer mTxBuf = new RingBuffer();
-    boolean mTxActive = false;
+    volatile boolean mTxActive = false;
 
     BluetoothGattService mRxService = null;
     BluetoothGattCharacteristic mTxChar = null;
     BluetoothGattCharacteristic mRxChar = null;
     Context mContext;
-    Handler mHandler = new Handler();
+    Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /** Drop data still waiting to be sent, so it can't be sent later in the middle of another command. */
+    private void clearTx() {
+        synchronized (mTxBuf) {
+            mTxBuf.Reset();
+            mTxActive = false;
+        }
+    }
 
     String mAddress = "";
 
@@ -79,9 +88,11 @@ public class UartService extends Service implements BleScanner.BleScannerListene
         if (mEvents != null)
             mEvents.onConnStateChanged();
 
+        if (state == STATE_DISCONNECTED)
+            clearTx();
+
         if (state == STATE_DISCONNECTED && !mClosed)
         {
-            mTxActive = false;
             mRxService = null;
             mTxChar = null;
             mRxChar = null;
@@ -240,8 +251,12 @@ public class UartService extends Service implements BleScanner.BleScannerListene
                     writeRXCharacteristic2(subArray);
                     return;
                 }
+                mTxActive = false;
+            } else {
+                // The rest of this packet can't be delivered intact; drop it.
+                Log.e(TAG, "onCharacteristicWrite failed: " + status);
+                clearTx();
             }
-            mTxActive = false;
         }
 
         @Override
@@ -261,7 +276,8 @@ public class UartService extends Service implements BleScanner.BleScannerListene
 
             if (mConnectionState == STATE_CONNECTED)
             {
-                mEvents.onReadRemoteRssi(rssi);
+                if (mEvents != null)
+                    mEvents.onReadRemoteRssi(rssi);
 
                 if (mConnectionState == STATE_CONNECTED) {
                     mHandler.postDelayed(mCheckRemoteRssi, mCheckRemoteRssiInterval);
@@ -273,8 +289,6 @@ public class UartService extends Service implements BleScanner.BleScannerListene
     @Override
     public void onBleDeviceFound(final ScanResult scanResult) {
         BluetoothDevice device = scanResult.getDevice();
-        String name = scanResult.getScanRecord().getDeviceName();
-        int rssi = scanResult.getRssi();
 
         // Log.d(TAG, "onBleDeviceFound() " + device.getAddress());
 
@@ -531,31 +545,48 @@ public class UartService extends Service implements BleScanner.BleScannerListene
      */
     public boolean enableTXNotification() throws SecurityException
     {
-        mBluetoothGatt.setCharacteristicNotification(mTxChar, true);
+        BluetoothGatt gatt = mBluetoothGatt;
+        if (gatt == null || mTxChar == null)
+            return false;
+
+        gatt.setCharacteristicNotification(mTxChar, true);
 
         BluetoothGattDescriptor descriptor = mTxChar.getDescriptor(CCCD);
+        if (descriptor == null) {
+            Log.e(TAG, "enableTXNotification: CCCD descriptor missing");
+            return false;
+        }
         descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-        return mBluetoothGatt.writeDescriptor(descriptor);
+        return gatt.writeDescriptor(descriptor);
     }
 
     private boolean writeRXCharacteristic2(byte[] value) throws SecurityException
     {
+        BluetoothGatt gatt = mBluetoothGatt;
+        BluetoothGattCharacteristic rxChar = mRxChar;
+        if (gatt == null || rxChar == null) {
+            clearTx();
+            return false;
+        }
+
         int len = value.length;
         if (len > 20) {
-            mTxBuf.Write(value, 20, value.length-20);
+            synchronized (mTxBuf) {
+                mTxBuf.Write(value, 20, value.length-20);
+            }
             len = 20;
             value = Arrays.copyOf(value, len);
         }
 
-        mRxChar.setValue(value);
+        rxChar.setValue(value);
         mTxActive = true;
         boolean status = false;
         try {
-            status = mBluetoothGatt.writeCharacteristic(mRxChar);
+            status = gatt.writeCharacteristic(rxChar);
         } catch (Exception ignored) { }
 
         if (!status)
-            mTxActive = false;
+            clearTx();
 
         //Log.d(TAG, "writeRXCharacteristic2; "+len+" - status=" + status);
         return status;
@@ -570,6 +601,8 @@ public class UartService extends Service implements BleScanner.BleScannerListene
                 mTxBuf.Write(value);
                 return true;
             }
+            // Claim the transmitter before releasing the lock so a second writer queues behind us.
+            mTxActive = true;
         }
 
         return writeRXCharacteristic2(value);

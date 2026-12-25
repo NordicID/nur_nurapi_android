@@ -115,6 +115,17 @@ public class NurDeviceSpec {
         parse(specStr);
     }
 
+    /**
+     * Make a value safe to put in a spec string. A ';' would start a new part, so a device
+     * name such as "x;type=TCP" could otherwise override other parts of the spec.
+     * @param value Value, for example a device name. May be null.
+     * @return The value with ';' replaced by '_', or null if value was null.
+     */
+    public static String cleanValue(String value)
+    {
+        return (value == null) ? null : value.replace(';', '_');
+    }
+
 
     public boolean getBondState()
     {

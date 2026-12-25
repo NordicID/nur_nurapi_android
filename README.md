@@ -76,12 +76,6 @@ Show the device dialog, then create a transport for the device the user picked:
 NurApi api = new NurApi();
 NurApiAutoConnectTransport transport;
 
-@Override
-protected void onCreate(Bundle savedInstanceState) {
-    super.onCreate(savedInstanceState);
-    BleScanner.init(getApplicationContext()); // required before scanning or connecting over BLE
-}
-
 void selectReader() {
     // Lists BLE, USB and Ethernet readers. Other overloads choose device types, scan time and dialog colour.
     NurDeviceListActivity.startDeviceRequest(this, api);
@@ -118,7 +112,10 @@ without showing the dialog, save `spec.getSpec()` and restore it with `new NurDe
 Lifecycle notes:
 - Call `transport.onResume()` from your activity's `onResume()`.
 - `transport.onStop()` disconnects the reader. Call it only if the connection should close when your app goes to the background.
-- Use `dispose()` to close the connection. `onDestroy()` does nothing for BLE and USB transports.
+- `dispose()` and `onDestroy()` both close the connection.
+- Calling `BleScanner.init()` is optional; the library initializes the BLE scanner when it needs it.
+  Versions up to 2.3.0 need `BleScanner.init(context)` before any BLE scan or connection, and close
+  BLE and USB connections only with `dispose()`.
 
 To scan without the built-in dialog, use `NurDeviceScanner` with a `NurDeviceScannerListener`.
 

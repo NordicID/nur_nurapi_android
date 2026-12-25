@@ -26,6 +26,7 @@ import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
 /**
@@ -98,6 +99,8 @@ public class NurApiBLEAutoConnect implements UartServiceEvents, NurApiAutoConnec
 	{
 		this.mContext = ctx;
 		this.mApi = api;
+		// UartService looks for the reader with the shared BLE scanner.
+		BleScanner.ensureInit(ctx);
 	}
 
 	public int getLastRemoteRssi(){
@@ -145,19 +148,15 @@ public class NurApiBLEAutoConnect implements UartServiceEvents, NurApiAutoConnec
 					case BluetoothAdapter.STATE_TURNING_ON:
 						break;
 				case BluetoothAdapter.STATE_ON:
-					try {
-						Thread.sleep(2000);
-					} catch (InterruptedException e) {
-						e.printStackTrace();
-					}
-					onResumeInternal();
+					// Give the Bluetooth stack time to settle, without blocking the main thread.
+					mConnStateHandler.postDelayed(NurApiBLEAutoConnect.this::onResumeInternal, 2000);
 					break;
 				}
 			}
 		}
 	};
 
-	final Handler mConnStateHandler = new Handler();
+	final Handler mConnStateHandler = new Handler(Looper.getMainLooper());
 
 	Runnable mConnectApiRunnable = new Runnable() {
 		@Override
@@ -345,14 +344,15 @@ public class NurApiBLEAutoConnect implements UartServiceEvents, NurApiAutoConnec
 			e.printStackTrace();
 		}
 
+		// Unbind even if onServiceConnected() has not run yet, so the binding is not leaked.
+		if (mServiceBound) {
+			mServiceBound = false;
+			mContext.stopService(new Intent(mContext, UartService.class));
+			mContext.unbindService(mServiceConnection);
+		}
+
 		if (mService != null) {
 			Log.d(TAG, "onStopInternal() close service");
-			if (mServiceBound) {
-				mServiceBound = false;
-				mContext.stopService(new Intent(mContext, UartService.class));
-				mContext.unbindService(mServiceConnection);
-			}
-
 			mService.close();
 			mService = null;
 		}
@@ -374,6 +374,7 @@ public class NurApiBLEAutoConnect implements UartServiceEvents, NurApiAutoConnec
 	@Override
 	public void onDestroy() {
 		Log.d(TAG, "onDestroy");
+		dispose();
 	}
 
 	@Override

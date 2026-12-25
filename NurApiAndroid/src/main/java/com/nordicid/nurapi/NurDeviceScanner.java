@@ -6,16 +6,17 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import com.nordicid.nurapi.BleScanner.BleScannerListener;
 
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 public class NurDeviceScanner implements BleScannerListener {
@@ -37,8 +38,8 @@ public class NurDeviceScanner implements BleScannerListener {
     private final NurApi mApi;
     private final List<NurDeviceSpec> mDeviceList;
     private final Handler mHandler;
-    private  boolean mEthQueryRunning = false;
-    private boolean mScanning = false;
+    private volatile boolean mEthQueryRunning = false;
+    private volatile boolean mScanning = false;
     private final Context mOwner;
     private NurDeviceScannerListener mListener;
 
@@ -60,10 +61,11 @@ public class NurDeviceScanner implements BleScannerListener {
         mDeviceList = new ArrayList<>();
         mOwner = context;
         mRequestedDevices = requestedDevices;
-        mHandler = new Handler();
+        mHandler = new Handler(Looper.getMainLooper());
         mListener = listener;
         mShowSmartPair = showSmartPair;
         mApi = api;
+        BleScanner.ensureInit(context);
     }
 
     public void registerScanListener(NurDeviceScannerListener listener){
@@ -128,10 +130,18 @@ public class NurDeviceScanner implements BleScannerListener {
     public void stopScan() {
         if (mScanning) {
             mScanning = false;
-            BleScanner.getInstance().unregisterListener(this);
-            if (mNsdManager != null) {
-                mNsdManager.stopServiceDiscovery(mDiscoveryListener);
-                mNsdManager = null;
+            BleScanner bleScanner = BleScanner.getInstance();
+            if (bleScanner != null)
+                bleScanner.unregisterListener(this);
+            NsdManager nsd = mNsdManager;
+            mNsdManager = null;
+            if (nsd != null && mNsdDiscoveryActive) {
+                mNsdDiscoveryActive = false;
+                try {
+                    nsd.stopServiceDiscovery(mDiscoveryListener);
+                } catch (IllegalArgumentException e) {
+                    Log.w(TAG, "MDNS stop: " + e.getMessage());
+                }
             }
             if (mListener != null)
                 mListener.onScanFinished();
@@ -222,14 +232,19 @@ public class NurDeviceScanner implements BleScannerListener {
     }
 
     final String SERVICE_TYPE = "_nur._tcp.";
-    NsdManager mNsdManager = null;
+    volatile NsdManager mNsdManager = null;
+    /** True while mDiscoveryListener is registered with NsdManager (stopping it otherwise throws). */
+    private volatile boolean mNsdDiscoveryActive = false;
 
     public void queryMdnsDevices()
     {
         try {
             if (mNsdManager == null)
                 mNsdManager = (NsdManager) mOwner.getSystemService(Context.NSD_SERVICE);
-            mNsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, mDiscoveryListener);
+            if (!mNsdDiscoveryActive) {
+                mNsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, mDiscoveryListener);
+                mNsdDiscoveryActive = true;
+            }
         } catch (Exception ex) {
             ex.printStackTrace();
         }
@@ -255,8 +270,9 @@ public class NurDeviceScanner implements BleScannerListener {
             }
             else
             {
-                if (mNsdManager == null) return;
-                mNsdManager.resolveService(service, getResolveListener());
+                NsdManager nsd = mNsdManager;
+                if (nsd == null) return;
+                nsd.resolveService(service, getResolveListener());
             }
         }
 
@@ -273,16 +289,14 @@ public class NurDeviceScanner implements BleScannerListener {
 
         @Override
         public void onStartDiscoveryFailed(String serviceType, int errorCode) {
-            Log.e(TAG, "MDNS Discovery failed: Error code:" + errorCode);
-            if (mNsdManager == null) return;
-            mNsdManager.stopServiceDiscovery(this);
+            // NsdManager has already dropped the listener; stopping it again would throw.
+            Log.e(TAG, "MDNS Discovery start failed: Error code:" + errorCode);
+            mNsdDiscoveryActive = false;
         }
 
         @Override
         public void onStopDiscoveryFailed(String serviceType, int errorCode) {
-            Log.e(TAG, "MDNS Discovery failed: Error code:" + errorCode);
-            if (mNsdManager == null) return;
-            mNsdManager.stopServiceDiscovery(this);
+            Log.e(TAG, "MDNS Discovery stop failed: Error code:" + errorCode);
         }
     };
 
@@ -290,12 +304,13 @@ public class NurDeviceScanner implements BleScannerListener {
         return new NsdManager.ResolveListener() {
             @Override
             public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
-                if (mNsdManager == null) return;
+                NsdManager nsd = mNsdManager;
+                if (nsd == null) return;
 
                 if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) {
                     // This happens when multiple devices found in network and other resolving is already in progress.
                     // Just keep trying..
-                    mNsdManager.resolveService(serviceInfo, getResolveListener());
+                    nsd.resolveService(serviceInfo, getResolveListener());
                     return;
                 }
                 // Called when the resolve fails. Use the error code to debug.
@@ -312,14 +327,19 @@ public class NurDeviceScanner implements BleScannerListener {
                 InetAddress host = serviceInfo.getHost();
                 int port = serviceInfo.getPort();
                 String type = "LAN";
-                if (map.containsKey("TYPE")) {
-                    type = new String(map.get("TYPE")).toUpperCase();
+                byte[] typeAttr = (map != null) ? map.get("TYPE") : null;
+                if (typeAttr != null) {
+                    type = new String(typeAttr, StandardCharsets.UTF_8).toUpperCase(Locale.ENGLISH);
                 }
 
-                if (Objects.requireNonNull(host.getHostAddress()).contains(":")) {
+                String hostAddress = (host != null) ? host.getHostAddress() : null;
+                if (hostAddress == null) {
+                    Log.e(TAG, "MDNS resolved without host address");
+                } else if (hostAddress.contains(":")) {
                     Log.e(TAG, "IPV6 not supported");
                 } else {
-                    postNewDevice(new NurDeviceSpec("type=TCP;addr=" + host.getHostAddress() + ":" + port + ";port=" + port + ";name=" + name + ";transport=" + type));
+                    postNewDevice(new NurDeviceSpec("type=TCP;addr=" + hostAddress + ":" + port + ";port=" + port
+                            + ";name=" + NurDeviceSpec.cleanValue(name) + ";transport=" + NurDeviceSpec.cleanValue(type)));
                 }
             }
         };
@@ -334,7 +354,8 @@ public class NurDeviceScanner implements BleScannerListener {
         String tr = "LAN";
         if (ethCfg.transport==2)
             tr = "WLAN";
-        return new NurDeviceSpec("type=TCP;addr="+ethCfg.ip+":"+ethCfg.serverPort+";port="+ethCfg.serverPort+";name="+ethCfg.title+";transport="+tr);
+        return new NurDeviceSpec("type=TCP;addr="+ethCfg.ip+":"+ethCfg.serverPort+";port="+ethCfg.serverPort
+                +";name="+NurDeviceSpec.cleanValue(ethCfg.title)+";transport="+tr);
     }
 
     //endregion
@@ -383,6 +404,7 @@ public class NurDeviceScanner implements BleScannerListener {
 
         // Start BLE scan
         Log.i(TAG, "Start BLE scan; " + mOwner);
+        BleScanner.ensureInit(mOwner);
         BleScanner.getInstance().registerScanListener(this);
     }
 
@@ -400,7 +422,7 @@ public class NurDeviceScanner implements BleScannerListener {
             name = device.getAddress();
         }
 
-        return new NurDeviceSpec("type=BLE;addr="+device.getAddress()+";name="+name+";bonded="+bonded+";rssi="+rssi);
+        return new NurDeviceSpec("type=BLE;addr="+device.getAddress()+";name="+NurDeviceSpec.cleanValue(name)+";bonded="+bonded+";rssi="+rssi);
     }
 
     //endregion

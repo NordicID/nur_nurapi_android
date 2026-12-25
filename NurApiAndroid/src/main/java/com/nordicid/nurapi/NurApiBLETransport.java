@@ -32,7 +32,7 @@ public class NurApiBLETransport implements NurApiTransport
 {
 	public static final String TAG = "NurApiBLETransport";
 	
-	private UartService mService = null;
+	private volatile UartService mService = null;
 	private String mAddr;
 	RingBuffer mRxBuf = new RingBuffer(1024 * 64);
 	final Object readLock = new Object();
@@ -56,56 +56,48 @@ public class NurApiBLETransport implements NurApiTransport
 	}
 	
 	public void writeRxBuffer(byte []buffer) {
-		mRxBuf.Write(buffer);
 		synchronized (readLock) {
+			mRxBuf.Write(buffer);
 			readLock.notifyAll();
-		} 
+		}
 	}
-	
+
 	public void setService(UartService srv)
 	{
-		mRxBuf.Reset();
-		mService = srv;
-		if (srv == null)
-			mConnected = false;
+		synchronized (readLock) {
+			mRxBuf.Reset();
+			mService = srv;
+			if (srv == null) {
+				mConnected = false;
+				readLock.notifyAll();
+			}
+		}
 	}
-	
+
 	/**
-	 * {@inheritDoc} 
+	 * {@inheritDoc}
 	 */
 	@Override
 	public int readData(byte []buffer) {
-		if (!isConnected()) {
-			Log.i(TAG, "read disconnected!");
-			return -1;
-		}
-		
-		if (mRxBuf.isEmpty())
-		{
-			synchronized (readLock) {
+		synchronized (readLock) {
+			// Check the condition under the lock so a notify between the check and wait() is not missed.
+			while (mConnected && mRxBuf.isEmpty()) {
 				try {
 					readLock.wait();
 				} catch (InterruptedException e) {
 					return 0;
 				}
 			}
-		}
-		
-		/*if (mRxBuf.isEmpty()) 
-		{
-			try {
-				Thread.sleep(10);				
-			} catch (InterruptedException e) {
-			}
-		}*/
-		int len = mRxBuf.getCount();
-		if (len == 0)
-			return 0;
 
-		if (len > buffer.length)
-			len = buffer.length;
-		mRxBuf.Read(buffer, len);
-		return len;
+			if (!mConnected) {
+				Log.i(TAG, "read disconnected!");
+				return -1;
+			}
+
+			int len = Math.min(mRxBuf.getCount(), buffer.length);
+			mRxBuf.Read(buffer, len);
+			return len;
+		}
 	}
 
 	/**
@@ -113,12 +105,13 @@ public class NurApiBLETransport implements NurApiTransport
 	 */	
 	@Override
 	public int writeData(byte []buffer, int len) {
-		if (!isConnected()) {
+		UartService service = mService;
+		if (!isConnected() || service == null) {
 			Log.i(TAG, "write disconnected!");
 			return -1;
 		}
 		byte [] subArray = Arrays.copyOf(buffer, len);
-		mService.writeRXCharacteristic(subArray);
+		service.writeRXCharacteristic(subArray);
 		return subArray.length;
 	}
 
@@ -134,18 +127,18 @@ public class NurApiBLETransport implements NurApiTransport
 		Log.i(TAG, "connect OK");
 		mConnected = true;
 	}
-	
-	boolean mConnected = false;
+
+	volatile boolean mConnected = false;
 
 	/**
-	 * {@inheritDoc} 
+	 * {@inheritDoc}
 	 */
 	@Override
 	public void disconnect()
 	{
-		mConnected = false;
-		mRxBuf.Reset();
 		synchronized (readLock) {
+			mConnected = false;
+			mRxBuf.Reset();
 			readLock.notifyAll();
 		}
 		Log.i(TAG, "disconnect OK");

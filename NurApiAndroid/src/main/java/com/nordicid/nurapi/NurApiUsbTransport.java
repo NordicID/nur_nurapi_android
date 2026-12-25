@@ -37,11 +37,12 @@ public class NurApiUsbTransport implements NurApiTransport
 
 	private final UsbManager mManager;
 	private final UsbDevice mDevice;
-	private UsbDeviceConnection mDeviceConnection = null;
+	private volatile UsbDeviceConnection mDeviceConnection = null;
 	private UsbInterface mInterface = null;
-	
-	private static UsbEndpoint mInput = null;
-	private static UsbEndpoint mOutput = null;
+
+	// Per instance: these were static, so disconnecting one transport broke any other.
+	private volatile UsbEndpoint mInput = null;
+	private volatile UsbEndpoint mOutput = null;
 	
 	private final int TRANSFER_TIMEOUT = 2500;
 	
@@ -63,13 +64,15 @@ public class NurApiUsbTransport implements NurApiTransport
 	@Override
 	public int readData(byte []buffer) {
 		int ret = -1;
-		if (mDeviceConnection == null) {
+		UsbDeviceConnection connection = mDeviceConnection;
+		UsbEndpoint input = mInput;
+		if (connection == null || input == null) {
 			Log.d(TAG, "readData mDeviceConnection == null");
 			return ret;
 		}
 
 		try {
-			ret = mDeviceConnection.bulkTransfer(mInput, buffer, buffer.length, TRANSFER_TIMEOUT);
+			ret = connection.bulkTransfer(input, buffer, buffer.length, TRANSFER_TIMEOUT);
 		} catch (Exception e)
 		{
 			Log.d(TAG, "readData error: " + e.getMessage());
@@ -84,13 +87,15 @@ public class NurApiUsbTransport implements NurApiTransport
 	@Override
 	public int writeData(byte []buffer, int len) {
 		int ret = -1;
-		if (mDeviceConnection == null) {
+		UsbDeviceConnection connection = mDeviceConnection;
+		UsbEndpoint output = mOutput;
+		if (connection == null || output == null) {
 			Log.d(TAG, "writeData mDeviceConnection == null");
 			return ret;
 		}
 
 		try {
-			ret = mDeviceConnection.bulkTransfer(mOutput, buffer, len, TRANSFER_TIMEOUT);
+			ret = connection.bulkTransfer(output, buffer, len, TRANSFER_TIMEOUT);
 		} catch (Exception e)
 		{
 			Log.d(TAG, "writeData error: " + e.getMessage());
@@ -103,18 +108,25 @@ public class NurApiUsbTransport implements NurApiTransport
 	 * {@inheritDoc} 
 	 */	
 	@Override
-	public void connect() {
+	public void connect() throws Exception {
 		try
 		{
 			mDeviceConnection = mManager.openDevice(mDevice);
-	
+			if (mDeviceConnection == null)
+			{
+				throw new Exception("openDevice failed (no permission?)");
+			}
+
 			int cdcIndex = getCDC();
 			if (cdcIndex == -1)
 			{
 				throw new Exception("No USB interface found");
 			}
 			mInterface = mDevice.getInterface(cdcIndex);
-			mDeviceConnection.claimInterface(mInterface, true);
+			if (!mDeviceConnection.claimInterface(mInterface, true))
+			{
+				Log.w(TAG, "claimInterface failed; trying anyway");
+			}
 	
 			int endPts = mInterface.getEndpointCount();
 	
@@ -146,6 +158,8 @@ public class NurApiUsbTransport implements NurApiTransport
 		{
 			Log.d(TAG, "connect failed: " + ex.getMessage());
 			disconnect();
+			// Report the failure: before, connect() returned normally and NurApi went on with a dead transport.
+			throw new NurApiException("USB connect failed: " + ex.getMessage(), NurApiErrors.TRANSPORT);
 		}
 	}
 
